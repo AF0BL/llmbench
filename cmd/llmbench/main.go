@@ -14,6 +14,7 @@ const (
 	defaultConcurrency    = 3
 	defaultTimeoutSeconds = 600
 	defaultBaseURL        = "http://127.0.0.1:11434"
+	defaultLlamaBaseURL   = "http://127.0.0.1:8080"
 	exitSuccess           = 0
 	exitModelError        = 1
 	exitUsage             = 2
@@ -30,9 +31,12 @@ type config struct {
 
 const usage = `Usage: llmbench [flags] model [model ...]
 
-llmbench benchmarks one prompt from stdin against one or more Ollama models.
-It writes one JSON array with one result object per model to stdout.
-It writes errors to stderr.
+llmbench benchmarks one prompt from stdin against one or more models
+served by Ollama or llama.cpp. A bare name and an "ollama:" prefix
+target Ollama; a "llamacpp:" prefix targets a llama.cpp server, which
+serves the model loaded at startup and ignores the name. Mixed targets
+are allowed in one run. It writes one JSON array with one result object
+per model to stdout. It writes errors to stderr.
 
 Flags:
   -n, --number N       Limit concurrent requests to N. Default 3.
@@ -41,6 +45,7 @@ Flags:
 
 Environment:
   OLLAMA_BASE          Set the Ollama base URL. Default http://127.0.0.1:11434.
+  LLAMACPP_BASE        Set the llama.cpp base URL. Default http://127.0.0.1:8080.
 
 Exit codes:
   0  Every model succeeded.
@@ -77,13 +82,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "llmbench: empty prompt on stdin")
 		os.Exit(exitUsage)
 	}
-	base := os.Getenv("OLLAMA_BASE")
-	if base == "" {
-		base = defaultBaseURL
+	targets := make([]internal.Target, len(cfg.models))
+	needOllama, needLlama := false, false
+	for i, arg := range cfg.models {
+		targets[i] = internal.ParseTarget(arg)
+		if targets[i].Backend == "llamacpp" {
+			needLlama = true
+		} else {
+			needOllama = true
+		}
 	}
-	client := internal.NewOllamaClient(base)
+	clients := make(map[string]internal.Generator, 2)
+	if needOllama {
+		base := os.Getenv("OLLAMA_BASE")
+		if base == "" {
+			base = defaultBaseURL
+		}
+		clients["ollama"] = internal.NewOllamaClient(base)
+	}
+	if needLlama {
+		base := os.Getenv("LLAMACPP_BASE")
+		if base == "" {
+			base = defaultLlamaBaseURL
+		}
+		clients["llamacpp"] = internal.NewLlamaClient(base)
+	}
 	timeout := time.Duration(cfg.timeoutSeconds) * time.Second
-	results := internal.Run(client, cfg.models, string(prompt), cfg.concurrency, timeout)
+	results := internal.Run(targets, string(prompt), cfg.concurrency, timeout, clients)
 	if err := internal.WriteResults(os.Stdout, results); err != nil {
 		fmt.Fprintf(os.Stderr, "llmbench: writing results: %v\n", err)
 		os.Exit(exitModelError)

@@ -5,9 +5,35 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
+
+// Generator is the per-backend request interface both clients satisfy.
+type Generator interface {
+	Generate(ctx context.Context, model, prompt string) (string, string, map[string]any, error)
+	Convert(final map[string]any) *Stats
+}
+
+// Target is one backend-qualified benchmark target.
+type Target struct {
+	Backend string // ollama or llamacpp
+	Name    string // model name without the backend prefix
+	Arg     string // raw argument as given
+}
+
+// ParseTarget splits a "backend:name" argument into a target.
+// An argument without a known prefix targets ollama.
+func ParseTarget(arg string) Target {
+	if name, ok := strings.CutPrefix(arg, "ollama:"); ok {
+		return Target{Backend: "ollama", Name: name, Arg: arg}
+	}
+	if name, ok := strings.CutPrefix(arg, "llamacpp:"); ok {
+		return Target{Backend: "llamacpp", Name: name, Arg: arg}
+	}
+	return Target{Backend: "ollama", Name: arg, Arg: arg}
+}
 
 // Result holds one model's benchmark result.
 // TimedOut marks a timeout error and is excluded from JSON.
@@ -36,34 +62,39 @@ func WriteResults(w io.Writer, results []Result) error {
 	return err
 }
 
-// Run benchmarks prompt against models in argument order.
-// It limits concurrent requests to concurrency and continues past per-model errors.
-func Run(client *Client, models []string, prompt string, concurrency int, timeout time.Duration) []Result {
-	results := make([]Result, len(models))
+// Run benchmarks prompt against targets in argument order.
+// It limits concurrent requests to concurrency and continues past per-target errors.
+func Run(targets []Target, prompt string, concurrency int, timeout time.Duration, clients map[string]Generator) []Result {
+	results := make([]Result, len(targets))
 	if concurrency < 1 {
 		concurrency = 1
 	}
 	jobs := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
-	for i, model := range models {
+	for i, target := range targets {
 		wg.Add(1)
-		go func(i int, model string) {
+		go func(i int, target Target) {
 			defer wg.Done()
 			jobs <- struct{}{}
 			defer func() { <-jobs }()
+			gen := clients[target.Backend]
+			if gen == nil {
+				results[i] = Result{Model: target.Arg, Error: "unknown backend " + target.Backend}
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			output, intermediate, final, err := client.Generate(ctx, model, prompt)
-			r := Result{Model: model, Output: output, Intermediate: intermediate}
+			output, intermediate, final, err := gen.Generate(ctx, target.Name, prompt)
+			r := Result{Model: target.Arg, Output: output, Intermediate: intermediate}
 			if err != nil {
 				r.Error = err.Error()
 				r.TimedOut = IsTimeout(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 			}
 			if final != nil {
-				r.Stats = ConvertStats(final)
+				r.Stats = gen.Convert(final)
 			}
 			results[i] = r
-		}(i, model)
+		}(i, target)
 	}
 	wg.Wait()
 	return results

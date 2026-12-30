@@ -23,6 +23,9 @@ type Stats struct {
 	EvalCount             *int     `json:"eval_count,omitempty"`
 	EvalDurationMs        *int64   `json:"eval_duration_ms,omitempty"`
 	TokensPerSecond       *float64 `json:"tokens_per_second,omitempty"`
+	DraftCount            *int     `json:"draft_n,omitempty"`
+	DraftAccepted         *int     `json:"draft_n_accepted,omitempty"`
+	PromptTokensPerSecond *float64 `json:"prompt_tokens_per_second,omitempty"`
 }
 
 // Client posts generate requests to one Ollama base URL.
@@ -74,13 +77,23 @@ func (c *Client) Generate(ctx context.Context, model, prompt string) (string, st
 }
 
 // statusError extracts the error message from a non-200 response body.
+// The error field may be a plain string or an object with a message field.
 func statusError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	var obj struct {
-		Error string `json:"error"`
+		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(body, &obj) == nil && obj.Error != "" {
-		return errors.New(obj.Error)
+	if json.Unmarshal(body, &obj) == nil && len(obj.Error) > 0 {
+		var msg string
+		if json.Unmarshal(obj.Error, &msg) == nil && msg != "" {
+			return errors.New(msg)
+		}
+		var detailed struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(obj.Error, &detailed) == nil && detailed.Message != "" {
+			return errors.New(detailed.Message)
+		}
 	}
 	return fmt.Errorf("http status %d", resp.StatusCode)
 }
@@ -288,3 +301,10 @@ func tpsField(final map[string]any) *float64 {
 	tps := float64(ec) / float64(ed) * 1e9
 	return &tps
 }
+
+// Convert converts the final stream object of an ollama run to Stats.
+func (c *Client) Convert(final map[string]any) *Stats {
+	return ConvertStats(final)
+}
+
+var _ Generator = (*Client)(nil)

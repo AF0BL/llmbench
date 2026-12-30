@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-func intPtr(v int) *int          { return &v }
-func int64Ptr(v int64) *int64   { return &v }
+func intPtr(v int) *int       { return &v }
+func int64Ptr(v int64) *int64 { return &v }
 
 func TestReadPromptRoundTrip(t *testing.T) {
 	want := "line one\nline two\nunicode: héllo wörld\ntab\tinside\n"
@@ -35,7 +35,7 @@ func TestWriteResultsRoundTrip(t *testing.T) {
 			Error:        "",
 			Stats: &Stats{
 				TotalDurationMs: int64Ptr(726),
-				EvalCount:      intPtr(84),
+				EvalCount:       intPtr(84),
 			},
 		},
 		{
@@ -92,6 +92,15 @@ func writeStream(w http.ResponseWriter, lines ...string) {
 	}
 }
 
+// runOllama benchmarks model names against one ollama client.
+func runOllama(client *Client, models []string, prompt string, concurrency int, timeout time.Duration) []Result {
+	targets := make([]Target, len(models))
+	for i, m := range models {
+		targets[i] = ParseTarget(m)
+	}
+	return Run(targets, prompt, concurrency, timeout, map[string]Generator{"ollama": client})
+}
+
 func TestRunSplitsIntermediateAndOutputAndPreservesOrder(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/generate", func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +138,7 @@ func TestRunSplitsIntermediateAndOutputAndPreservesOrder(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	client := NewOllamaClient(ts.URL)
-	results := Run(client, []string{"ornith", "glm"}, "1+1", 2, 10*time.Second)
+	results := runOllama(client, []string{"ornith", "glm"}, "1+1", 2, 10*time.Second)
 	if len(results) != 2 {
 		t.Fatalf("result count = %d, want 2", len(results))
 	}
@@ -175,7 +184,7 @@ func TestRunTimeoutMarksTimedOut(t *testing.T) {
 	}))
 	defer ts.Close()
 	client := NewOllamaClient(ts.URL)
-	results := Run(client, []string{"slow"}, "1+1", 1, 50*time.Millisecond)
+	results := runOllama(client, []string{"slow"}, "1+1", 1, 50*time.Millisecond)
 	if len(results) != 1 {
 		t.Fatalf("result count = %d, want 1", len(results))
 	}
@@ -219,7 +228,7 @@ func TestRunContinuesPastError(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	client := NewOllamaClient(ts.URL)
-	results := Run(client, []string{"ok", "missing"}, "1+1", 2, 5*time.Second)
+	results := runOllama(client, []string{"ok", "missing"}, "1+1", 2, 5*time.Second)
 	if len(results) != 2 {
 		t.Fatalf("result count = %d, want 2", len(results))
 	}
@@ -260,7 +269,7 @@ func TestRunConcurrencyLimit(t *testing.T) {
 	defer ts.Close()
 	client := NewOllamaClient(ts.URL)
 	models := []string{"a", "b", "c", "d", "e"}
-	results := Run(client, models, "1+1", 2, 10*time.Second)
+	results := runOllama(client, models, "1+1", 2, 10*time.Second)
 	if len(results) != len(models) {
 		t.Fatalf("result count = %d, want %d", len(results), len(models))
 	}
